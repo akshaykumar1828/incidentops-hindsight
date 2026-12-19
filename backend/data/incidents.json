@@ -1,0 +1,98 @@
+[
+  {
+    "incident_id": "INC-2026-1205-01",
+    "service": "checkout-api",
+    "severity": "SEV-1",
+    "timestamp": "2026-12-05T14:22:00Z",
+    "summary": "checkout-api throwing PgBouncer client_wait_timeout and ConnectionPoolExhausted (HTTP 503) during weekend flash sale. Latency spiked from 85ms to 11,400ms.",
+    "root_cause": "Long-running reporting query held Postgres row locks while PgBouncer DEFAULT_POOL_SIZE was capped at 25, starving checkout transactions.",
+    "failed_attempts": "Flushed and restarted Redis cache cluster twice; wasted 35 minutes with zero improvement.",
+    "resolution": "Bumped PgBouncer DEFAULT_POOL_SIZE from 25 to 60 in helm/pgbouncer-values.yaml and terminated idle-in-transaction queries older than 30s via pg_terminate_backend.",
+    "engineer": "Priya Nair",
+    "preferences_or_rule": "Priya requires checking `SHOW POOLS;` in PgBouncer before touching Redis on any checkout-api latency spike."
+  },
+  {
+    "incident_id": "INC-2026-1208-02",
+    "service": "payments-gateway",
+    "severity": "SEV-1",
+    "timestamp": "2026-12-08T19:10:00Z",
+    "summary": "Kafka consumer lag on `payment-settled` crossed 48,000 messages with `context deadline exceeded` and upstream Stripe HTTP 429 rate-limit errors.",
+    "root_cause": "Nightly reconciliation-cron saturated Stripe API egress quota while competing with live payment settlement workers.",
+    "failed_attempts": "Autoscaling payments-gateway pods from 4 to 12 doubled concurrent Stripe calls and worsened the 429 throttling storm.",
+    "resolution": "Scaled payments-gateway back to 4 pods, paused `reconciliation-cron` for 20 minutes, and set `WORKER_CONCURRENCY=6`.",
+    "engineer": "Rohan Kulkarni",
+    "preferences_or_rule": "Never autoscale payments-gateway above 6 replicas when Stripe 429s appear; cap WORKER_CONCURRENCY instead."
+  },
+  {
+    "incident_id": "INC-2026-1209-03",
+    "service": "auth-worker",
+    "severity": "SEV-1",
+    "timestamp": "2026-12-09T09:45:00Z",
+    "summary": "Sudden spike in HTTP 401 InvalidSignature errors across mobile and web login endpoints right after scheduled key rotation window.",
+    "root_cause": "HashiCorp Vault agent sidecar OOMKilled at 128Mi limit, leaving auth-worker with stale JWKS public keys after rotation.",
+    "failed_attempts": "Rolling restart of auth-worker pods dropped active refresh sessions and masked the sidecar OOM exit code 137.",
+    "resolution": "Increased `vault-agent` sidecar memory limit to 256Mi in k8s/auth-worker.yaml and triggered `POST /internal/jwks/refresh`.",
+    "engineer": "Ananya Verma",
+    "preferences_or_rule": "Always inspect `vault-agent` sidecar exit codes before restarting auth-worker pods."
+  },
+  {
+    "incident_id": "INC-2026-1211-04",
+    "service": "checkout-api",
+    "severity": "SEV-2",
+    "timestamp": "2026-12-11T16:30:00Z",
+    "summary": "HTTP 502 Bad Gateway on `/v2/checkout/confirm` immediately after deploying release v2.14.3 during evening peak traffic.",
+    "root_cause": "v2.14.3 introduced synchronous tax-service call with a 15s timeout exceeding Envoy ingress 5s route timeout.",
+    "failed_attempts": "Attempted to patch Envoy timeout config live via ConfigMap edit, which caused partial envoy reload drops.",
+    "resolution": "Executed instant ArgoCD rollback to v2.14.2 (`argocd app rollback checkout-api 41`), restoring 99.98% success in 90 seconds.",
+    "engineer": "Priya Nair",
+    "preferences_or_rule": "Between 18:00 and 22:30 IST peak hours, always roll back checkout-api first rather than live-patching ConfigMaps."
+  },
+  {
+    "incident_id": "INC-2026-1212-05",
+    "service": "inventory-sync",
+    "severity": "SEV-2",
+    "timestamp": "2026-12-12T11:15:00Z",
+    "summary": "PostgreSQL `ERROR: deadlock detected` on `stock_reservations` table during bulk warehouse CSV ingestion; RabbitMQ DLQ growing rapidly.",
+    "root_cause": "Concurrent consumer workers locked SKU rows in unsorted order during multi-line order reservation updates.",
+    "failed_attempts": "Replaying RabbitMQ dead-letter queue at full speed triggered an immediate second deadlock storm.",
+    "resolution": "Set `RABBITMQ_PREFETCH=5`, sorted SKU IDs ascending inside the SQL transaction, and replayed DLQ in batches of 100.",
+    "engineer": "Vikram Desai",
+    "preferences_or_rule": "Always drop RABBITMQ_PREFETCH to 5 before replaying inventory-sync dead-letter messages."
+  },
+  {
+    "incident_id": "INC-2026-1214-06",
+    "service": "payments-gateway",
+    "severity": "SEV-2",
+    "timestamp": "2026-12-14T13:05:00Z",
+    "summary": "Customer support flagged duplicate payment capture alerts (`idempotency_key_mismatch`) when Android app retried timed-out 504 requests.",
+    "root_cause": "Mobile client v4.8 regenerated UUID idempotency key on retry instead of reusing the order attempt key.",
+    "failed_attempts": "Manually issuing immediate refunds via Stripe dashboard created accounting ledger mismatches.",
+    "resolution": "Ran `scripts/reconcile_idempotency.sh --window 2h` to deduplicate ledger entries and safely refund duplicates with audit trail.",
+    "engineer": "Rohan Kulkarni",
+    "preferences_or_rule": "Never issue manual Stripe refunds for idempotency mismatches; always use `reconcile_idempotency.sh`."
+  },
+  {
+    "incident_id": "INC-2026-1215-07",
+    "service": "auth-worker",
+    "severity": "SEV-2",
+    "timestamp": "2026-12-15T07:50:00Z",
+    "summary": "`redis.exceptions.ReadOnlyError: You can't write against a read only replica` on session creation after ElastiCache multi-AZ failover.",
+    "root_cause": "auth-worker cached the old Redis primary DNS A-record in its long-lived connection pool after failover promoted a new primary.",
+    "failed_attempts": "Flushing Redis keys had no effect because connections were pinned to the demoted replica.",
+    "resolution": "Sent `SIGHUP` to auth-worker workers to recycle Redis connection pools and pick up the new primary endpoint.",
+    "engineer": "Ananya Verma",
+    "preferences_or_rule": "On Redis ReadOnlyError, send SIGHUP to recycle pools—never flush session keys."
+  },
+  {
+    "incident_id": "INC-2026-1217-08",
+    "service": "checkout-api",
+    "severity": "SEV-2",
+    "timestamp": "2026-12-17T20:40:00Z",
+    "summary": "Sudden p99 latency jump to 6.2s on `/v2/checkout/shipping-quote` with `ECONNRESET` from carrier-rates microservice.",
+    "root_cause": "Keep-alive socket timeout mismatch (Node default 5s vs ALB 60s) caused half-closed sockets on burst traffic.",
+    "failed_attempts": "Increasing checkout-api CPU limits did not change p99 latency.",
+    "resolution": "Set `server.keepAliveTimeout = 65000` and `headersTimeout = 66000` in checkout-api HTTP server config.",
+    "engineer": "Karthik Rao",
+    "preferences_or_rule": "Keep-alive timeouts in Node services must always exceed ALB idle timeout (60s)."
+  }
+]
